@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+:root {
+  --bg-page: #f5ede0;
+  --bg-surface: #fffaf0;
+  --bg-surface-alt: #f0e4ce;
+  --bg-input: #ffffff;
+  --border-subtle: #d9c5a3;
+  --border-strong: #c2a273;
+  --text-primary: #2d1f14;
+  --text-secondary: #684c35;
+  --text-muted: #8a6d53;
+  --accent-maple: #d95a11;
+  --accent-maple-hover: #be4808;
+  --accent-maple-soft: rgba(217, 90, 17, 0.12);
+  --accent-gold: #b47b04;
+  --accent-gold-soft: rgba(217, 155, 17, 0.15);
+  --accent-leaf: #16803c;
+  --accent-leaf-soft: rgba(22, 128, 60, 0.13);
+  --accent-danger: #c02626;
+  --shadow-card: 0 4px 20px -6px rgba(92, 58, 28, 0.14);
+}
+
+html.dark {
+  --bg-page: #13111a;
+  --bg-surface: #1c1926;
+  --bg-surface-alt: #252132;
+  --bg-input: #16131f;
+  --border-subtle: #332d45;
+  --border-strong: #4a4063;
+  --text-primary: #f6efe3;
+  --text-secondary: #c9bda8;
+  --text-muted: #8d8299;
+  --accent-maple: #f97316;
+  --accent-maple-hover: #fb923c;
+  --accent-maple-soft: rgba(249, 115, 22, 0.15);
+  --accent-gold: #facc15;
+  --accent-gold-soft: rgba(250, 204, 21, 0.12);
+  --accent-leaf: #34d399;
+  --accent-leaf-soft: rgba(52, 211, 153, 0.14);
+  --accent-danger: #f87171;
+  --shadow-card: 0 8px 28px -10px rgba(0, 0, 0, 0.55);
+}
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, sans-serif;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    min-height: 100vh;
+    transition: background-color 0.25s ease, color 0.25s ease;
+  }
+
+  .font-display {
+    font-family: 'Fredoka', 'Inter', system-ui, sans-serif;
+  }
+}
+
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.surface-subtle {
+  background-color: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+}
+
+.input-maple {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+.input-maple:focus {
+  outline: none;
+  border-color: var(--accent-maple);
+  box-shadow: 0 0 0 3px var(--accent-maple-soft);
+}
+
+/* Smooth checked sweep animation (inspired by nte-checklist) */
+.task-card {
+  position: relative;
+  overflow: hidden;
+}
+.task-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, var(--accent-leaf-soft), transparent 85%);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+  pointer-events: none;
+  z-index: 0;
+}
+.task-card.is-complete::before {
+  transform: scaleX(1);
+}
+.task-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.drop-indicator-before {
+  box-shadow: 0 -2px 0 0 var(--accent-maple);
+}
+.drop-indicator-after {
+  box-shadow: 0 2px 0 0 var(--accent-maple);
+}
+.section-drop-active {
+  border-color: var(--accent-maple) !important;
+  box-shadow: 0 0 0 2px var(--accent-maple-soft), var(--shadow-card);
+}
+
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-panel {
+  /* Use backwards fill so no lingering CSS transform traps position:fixed overlays */
+  animation: fadeSlideIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
