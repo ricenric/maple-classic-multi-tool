@@ -430,11 +430,18 @@ export async function migrateGuestBundleToCloud(
 
 export interface CozyMarketPriceResult {
   world: string;
+  cozy_item_id?: number | null;
+  game_id?: number | null;
   item_name: string;
+  gender?: string | null;
   usual_price: number | null;
-  low_price: number | null;
-  high_price: number | null;
-  sample_count: number | null;
+  basis?: string | null;
+  price_window?: string | null;
+  listings?: number | null;
+  sales?: number | null;
+  clean_slots?: number | null;
+  clean_usual?: number | null;
+  avg_stats_usual?: number | null;
   icon_url?: string | null;
   external_url: string | null;
   fetched_at: string;
@@ -443,27 +450,30 @@ export interface CozyMarketPriceResult {
 export interface CozySyncResponse {
   configured: boolean;
   message?: string;
+  error?: string;
   world?: string;
+  refreshed?: boolean;
+  source_updated_at?: string | null;
+  next_update_at?: string | null;
+  attribution?: string;
   prices: CozyMarketPriceResult[];
-  missing?: string[];
-  errors?: Array<{ item: string; reason: string }>;
 }
 
 export async function syncCozyMarketPrices(
-  itemNames: string[],
+  items: Array<{ name: string; gameId?: number | null }>,
   world = 'windia',
   force = false
 ): Promise<CozySyncResponse> {
   if (!supabase) {
     return {
       configured: false,
-      message: 'Connect Supabase and deploy cozy-price-sync to auto-fetch Cozy Market prices.',
+      message: 'Connect Supabase and deploy cozy-price-sync to auto-fetch Cozy Markets prices.',
       prices: [],
     };
   }
 
   const { data, error } = await supabase.functions.invoke<CozySyncResponse>('cozy-price-sync', {
-    body: { world, items: itemNames, force },
+    body: { mode: 'sync', world, items, force },
   });
 
   if (error) {

@@ -804,7 +804,6 @@ export function InventoryView({
                 maplestory.io
               </a>
               {' · '}
-              Market prices via{' '}
               <a
                 href="https://cozy.markets"
                 target="_blank"
@@ -812,7 +811,7 @@ export function InventoryView({
                 className="underline hover:opacity-80"
                 style={{ color: 'var(--accent-gold)' }}
               >
-                Cozy Market
+                Prices from Cozy Markets
               </a>
               {' & manual logs.'}
             </span>

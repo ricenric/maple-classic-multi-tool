@@ -1,15 +1,20 @@
 // Supabase Edge Function: cozy-price-sync
-// Securely queries the Cozy Market API using COZY_MARKET_API_KEY (server-side secret)
-// and caches Windia item prices in public.market_price_cache for 6 hours.
+// Uses Cozy Markets Data API v1 (https://cozy.markets/trade-api/dev/v1)
+//
+// How it respects Cozy Markets rules:
+// - Keeps COZY_MARKET_API_KEY strictly server-side (never sent to browser)
+// - Fetches /usual-prices?world=<world> ONCE per 6-hour update cycle using ETag / If-None-Match
+// - Stores cache in Postgres (service_role only; no public anon bulk read)
+// - Returns ONLY the specific items requested by the user (or up to 12 search matches)
 //
 // Deploy:
-//   supabase secrets set COZY_MARKET_API_KEY=your_key_here
-//   supabase secrets set COZY_MARKET_API_BASE=https://cozy.markets/api   # verify from OpenAPI docs
-//   supabase functions deploy cozy-price-sync
+//   npx supabase functions deploy cozy-price-sync --no-verify-jwt
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours (matches Cozy Market refresh cadence)
+const COZY_API_BASE = 'https://cozy.markets/trade-api/dev/v1';
+const FALLBACK_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const UPSERT_CHUNK_SIZE = 500;
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -17,26 +22,67 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+interface RequestedItem {
+  name: string;
+  gameId?: number | null;
+}
+
 interface SyncRequest {
+  mode?: 'sync' | 'search';
   world?: string;
-  items: string[];
+  items?: Array<string | RequestedItem>;
+  query?: string;
   force?: boolean;
 }
 
-interface CachedPrice {
+interface CozyUsualItem {
+  item_id: number;
+  game_id: number | null;
+  name: string;
+  gender: string | null;
+  usual: number;
+  basis?: string;
+  window?: string;
+  listings?: number;
+  sales?: number;
+  clean_slots?: number;
+  clean_usual?: number | null;
+  avg_stats_usual?: number | null;
+  url: string;
+}
+
+interface CozyUsualResponse {
+  source?: string;
+  attribution?: string;
+  terms?: string;
+  world?: string;
+  updated_at?: string;
+  next_update_at?: string;
+  count?: number;
+  items?: CozyUsualItem[];
+}
+
+interface CachedMarketRow {
+  id: string;
   world: string;
+  cozy_item_id: number | null;
+  game_id: number | null;
   item_name: string;
+  gender: string | null;
   usual_price: number | null;
-  low_price: number | null;
-  high_price: number | null;
-  sample_count: number | null;
-  icon_url: string | null;
+  basis: string | null;
+  price_window: string | null;
+  listings: number | null;
+  sales: number | null;
+  clean_slots: number | null;
+  clean_usual: number | null;
+  avg_stats_usual: number | null;
   external_url: string | null;
   fetched_at: string;
 }
 
-function cacheKey(world: string, name: string): string {
-  return `${world.trim().toLowerCase()}:${name.trim().toLowerCase()}`;
+function normalizeName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -44,6 +90,187 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
+}
+
+function sanitizeWorld(world?: string): 'windia' | 'zenith' {
+  return world?.trim().toLowerCase() === 'zenith' ? 'zenith' : 'windia';
+}
+
+function formatReturnedPrice(row: CachedMarketRow) {
+  return {
+    world: row.world,
+    cozy_item_id: row.cozy_item_id,
+    game_id: row.game_id,
+    item_name: row.item_name,
+    gender: row.gender,
+    usual_price: row.usual_price,
+    basis: row.basis,
+    price_window: row.price_window,
+    listings: row.listings,
+    sales: row.sales,
+    clean_slots: row.clean_slots,
+    clean_usual: row.clean_usual,
+    avg_stats_usual: row.avg_stats_usual,
+    icon_url:
+      typeof row.game_id === 'number'
+        ? `https://maplestory.io/api/gms/62/item/${row.game_id}/icon`
+        : null,
+    external_url: row.external_url,
+    fetched_at: row.fetched_at,
+  };
+}
+
+async function ensureFreshWorldCache(
+  // deno-lint-ignore no-explicit-any
+  adminClient: any,
+  world: 'windia' | 'zenith',
+  cozyApiKey: string,
+  force = false
+): Promise<{
+  refreshed: boolean;
+  sourceUpdatedAt: string | null;
+  nextUpdateAt: string | null;
+  attribution: string;
+  error?: string;
+}> {
+  const attribution = 'Prices from Cozy Markets (https://cozy.markets)';
+  const { data: meta } = await adminClient
+    .from('market_sync_meta')
+    .select('world, etag, source_updated_at, next_update_at, last_checked_at')
+    .eq('world', world)
+    .maybeSingle();
+
+  const nowMs = Date.now();
+  const nextUpdateMs = meta?.next_update_at ? Date.parse(meta.next_update_at) : NaN;
+  const lastCheckedMs = meta?.last_checked_at ? Date.parse(meta.last_checked_at) : NaN;
+
+  // Respect the 6-hour schedule unless force=true
+  const cacheStillFresh =
+    !force &&
+    ((Number.isFinite(nextUpdateMs) && nowMs < nextUpdateMs) ||
+      (Number.isFinite(lastCheckedMs) && nowMs - lastCheckedMs < FALLBACK_TTL_MS && !meta?.next_update_at));
+
+  if (cacheStillFresh) {
+    return {
+      refreshed: false,
+      sourceUpdatedAt: meta?.source_updated_at ?? null,
+      nextUpdateAt: meta?.next_update_at ?? null,
+      attribution,
+    };
+  }
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${cozyApiKey}`,
+    Accept: 'application/json',
+  };
+  if (meta?.etag && !force) {
+    headers['If-None-Match'] = meta.etag;
+  }
+
+  const endpoint =
+    world === 'windia'
+      ? `${COZY_API_BASE}/usual-prices`
+      : `${COZY_API_BASE}/usual-prices?world=${encodeURIComponent(world)}`;
+
+  const res = await fetch(endpoint, { headers });
+
+  if (res.status === 304) {
+    await adminClient.from('market_sync_meta').upsert(
+      {
+        world,
+        etag: meta?.etag ?? null,
+        source_updated_at: meta?.source_updated_at ?? null,
+        next_update_at: meta?.next_update_at ?? new Date(nowMs + FALLBACK_TTL_MS).toISOString(),
+        last_checked_at: new Date(nowMs).toISOString(),
+      },
+      { onConflict: 'world' }
+    );
+    return {
+      refreshed: false,
+      sourceUpdatedAt: meta?.source_updated_at ?? null,
+      nextUpdateAt: meta?.next_update_at ?? null,
+      attribution,
+    };
+  }
+
+  if (!res.ok) {
+    let reason = `HTTP ${res.status}`;
+    try {
+      const errBody = await res.json();
+      if (typeof errBody?.error === 'string') reason = errBody.error;
+    } catch {
+      // ignore non-JSON error body
+    }
+    return {
+      refreshed: false,
+      sourceUpdatedAt: meta?.source_updated_at ?? null,
+      nextUpdateAt: meta?.next_update_at ?? null,
+      attribution,
+      error: `Cozy Markets API returned ${res.status}: ${reason}`,
+    };
+  }
+
+  const data = (await res.json()) as CozyUsualResponse;
+  const items = Array.isArray(data.items) ? data.items : [];
+  const fetchedAt = new Date().toISOString();
+
+  const rows = items.map((item) => ({
+    id: `${world}:${item.item_id}`,
+    world,
+    cozy_item_id: item.item_id,
+    game_id: typeof item.game_id === 'number' ? item.game_id : null,
+    item_name: item.name,
+    gender: item.gender ?? null,
+    usual_price: typeof item.usual === 'number' ? Math.round(item.usual) : null,
+    basis: item.basis ?? null,
+    price_window: item.window ?? null,
+    listings: typeof item.listings === 'number' ? item.listings : null,
+    sales: typeof item.sales === 'number' ? item.sales : null,
+    clean_slots: typeof item.clean_slots === 'number' ? item.clean_slots : null,
+    clean_usual: typeof item.clean_usual === 'number' ? Math.round(item.clean_usual) : null,
+    avg_stats_usual: typeof item.avg_stats_usual === 'number' ? Math.round(item.avg_stats_usual) : null,
+    external_url: item.url ?? `https://cozy.markets/items/${item.item_id}`,
+    fetched_at: fetchedAt,
+  }));
+
+  for (let i = 0; i < rows.length; i += UPSERT_CHUNK_SIZE) {
+    const chunk = rows.slice(i, i + UPSERT_CHUNK_SIZE);
+    const { error: upsertErr } = await adminClient
+      .from('market_price_cache')
+      .upsert(chunk, { onConflict: 'id' });
+    if (upsertErr) {
+      return {
+        refreshed: false,
+        sourceUpdatedAt: meta?.source_updated_at ?? null,
+        nextUpdateAt: meta?.next_update_at ?? null,
+        attribution,
+        error: `Failed to store price cache: ${upsertErr.message}`,
+      };
+    }
+  }
+
+  const etag = res.headers.get('etag');
+  const nextUpdateAt = data.next_update_at ?? new Date(nowMs + FALLBACK_TTL_MS).toISOString();
+  const sourceUpdatedAt = data.updated_at ?? fetchedAt;
+
+  await adminClient.from('market_sync_meta').upsert(
+    {
+      world,
+      etag,
+      source_updated_at: sourceUpdatedAt,
+      next_update_at: nextUpdateAt,
+      item_count: rows.length,
+      last_checked_at: fetchedAt,
+    },
+    { onConflict: 'world' }
+  );
+
+  return {
+    refreshed: true,
+    sourceUpdatedAt,
+    nextUpdateAt,
+    attribution: data.attribution || attribution,
+  };
 }
 
 Deno.serve(async (req: Request) => {
@@ -62,129 +289,131 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: 'Invalid JSON body' }, 400);
   }
 
-  const world = (payload.world || 'windia').trim().toLowerCase();
-  const uniqueItems = [...new Set((payload.items || []).map((i) => i.trim()).filter(Boolean))].slice(0, 50);
-
-  if (uniqueItems.length === 0) {
-    return jsonResponse({ prices: [], configured: Boolean(Deno.env.get('COZY_MARKET_API_KEY')) });
-  }
+  const world = sanitizeWorld(payload.world);
+  const mode = payload.mode === 'search' ? 'search' : 'sync';
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   const cozyApiKey = Deno.env.get('COZY_MARKET_API_KEY');
-  const cozyApiBase = (Deno.env.get('COZY_MARKET_API_BASE') || 'https://cozy.markets/api').replace(/\/+$/, '');
 
   if (!supabaseUrl || !serviceRoleKey) {
     return jsonResponse({ error: 'Supabase environment variables are missing.' }, 500);
   }
 
-  const adminClient = createClient(supabaseUrl, serviceRoleKey);
-  const keys = uniqueItems.map((name) => cacheKey(world, name));
-
-  // 1. Check shared 6-hour Postgres cache first
-  const { data: existingRows, error: cacheError } = await adminClient
-    .from('market_price_cache')
-    .select('id, world, item_name, usual_price, low_price, high_price, sample_count, icon_url, external_url, fetched_at')
-    .in('id', keys);
-
-  if (cacheError) {
-    return jsonResponse({ error: `Cache lookup failed: ${cacheError.message}` }, 500);
-  }
-
-  const now = Date.now();
-  const freshByKey = new Map<string, CachedPrice>();
-  const staleNames: string[] = [];
-
-  for (const name of uniqueItems) {
-    const key = cacheKey(world, name);
-    const hit = existingRows?.find((row) => row.id === key);
-    if (hit && !payload.force && now - new Date(hit.fetched_at).getTime() < CACHE_TTL_MS) {
-      freshByKey.set(key, hit as CachedPrice);
-    } else {
-      staleNames.push(name);
-    }
-  }
-
-  // 2. If Cozy Market API key isn't configured yet, return cached entries + unconfigured flag
   if (!cozyApiKey) {
     return jsonResponse({
       configured: false,
-      message: 'COZY_MARKET_API_KEY is not configured yet. Using cached/manual prices.',
+      message: 'COZY_MARKET_API_KEY is not configured yet in Edge Function Secrets.',
       world,
-      prices: Array.from(freshByKey.values()),
-      missing: staleNames,
+      prices: [],
     });
   }
 
-  // 3. Fetch stale items from Cozy Market API (adapt path/field names to match the OpenAPI spec once key is issued)
-  const fetchedRows: CachedPrice[] = [];
-  const errors: Array<{ item: string; reason: string }> = [];
+  const adminClient = createClient(supabaseUrl, serviceRoleKey);
 
-  for (const itemName of staleNames) {
-    try {
-      const searchUrl = `${cozyApiBase}/items?world=${encodeURIComponent(world)}&q=${encodeURIComponent(itemName)}`;
-      const res = await fetch(searchUrl, {
-        headers: {
-          Authorization: `Bearer ${cozyApiKey}`,
-          Accept: 'application/json',
-        },
-      });
+  const syncInfo = await ensureFreshWorldCache(adminClient, world, cozyApiKey, Boolean(payload.force));
 
-      if (!res.ok) {
-        errors.push({ item: itemName, reason: `HTTP ${res.status}` });
-        continue;
+  // Mode: search (top 12 matches for Add Item autocomplete)
+  if (mode === 'search') {
+    const q = (payload.query || '').trim();
+    if (q.length < 2) {
+      return jsonResponse({ configured: true, world, prices: [], ...syncInfo });
+    }
+
+    const { data: matches, error } = await adminClient
+      .from('market_price_cache')
+      .select(
+        'id, world, cozy_item_id, game_id, item_name, gender, usual_price, basis, price_window, listings, sales, clean_slots, clean_usual, avg_stats_usual, external_url, fetched_at'
+      )
+      .eq('world', world)
+      .ilike('item_name', `%${q}%`)
+      .order('sales', { ascending: false, nullsFirst: false })
+      .limit(12);
+
+    if (error) {
+      return jsonResponse({ error: `Search failed: ${error.message}` }, 500);
+    }
+
+    return jsonResponse({
+      configured: true,
+      world,
+      prices: (matches as CachedMarketRow[]).map(formatReturnedPrice),
+      source_updated_at: syncInfo.sourceUpdatedAt,
+      next_update_at: syncInfo.nextUpdateAt,
+      attribution: syncInfo.attribution,
+      error: syncInfo.error,
+    });
+  }
+
+  // Mode: sync requested inventory items only (never dumps full bulk dataset)
+  const requested: RequestedItem[] = (payload.items || [])
+    .map((entry) =>
+      typeof entry === 'string'
+        ? { name: entry.trim(), gameId: null }
+        : { name: (entry.name || '').trim(), gameId: typeof entry.gameId === 'number' ? entry.gameId : null }
+    )
+    .filter((entry) => entry.name.length > 0 || typeof entry.gameId === 'number')
+    .slice(0, 100);
+
+  if (requested.length === 0) {
+    return jsonResponse({
+      configured: true,
+      world,
+      prices: [],
+      source_updated_at: syncInfo.sourceUpdatedAt,
+      next_update_at: syncInfo.nextUpdateAt,
+      attribution: syncInfo.attribution,
+      error: syncInfo.error,
+    });
+  }
+
+  const selectCols =
+    'id, world, cozy_item_id, game_id, item_name, gender, usual_price, basis, price_window, listings, sales, clean_slots, clean_usual, avg_stats_usual, external_url, fetched_at';
+
+  const gameIds = [...new Set(requested.map((r) => r.gameId).filter((id): id is number => typeof id === 'number'))];
+  const matchedMap = new Map<string, CachedMarketRow>();
+
+  if (gameIds.length > 0) {
+    const { data: byGameId } = await adminClient
+      .from('market_price_cache')
+      .select(selectCols)
+      .eq('world', world)
+      .in('game_id', gameIds);
+
+    for (const row of (byGameId as CachedMarketRow[]) ?? []) {
+      matchedMap.set(row.id, row);
+    }
+  }
+
+  const unmatchedNames = requested
+    .filter((r) => !(typeof r.gameId === 'number' && Array.from(matchedMap.values()).some((m) => m.game_id === r.gameId)))
+    .map((r) => r.name)
+    .filter(Boolean);
+
+  if (unmatchedNames.length > 0) {
+    const uniqueNames = [...new Set(unmatchedNames)];
+    for (const name of uniqueNames) {
+      const { data: byName } = await adminClient
+        .from('market_price_cache')
+        .select(selectCols)
+        .eq('world', world)
+        .ilike('item_name', normalizeName(name))
+        .limit(1);
+
+      for (const row of (byName as CachedMarketRow[]) ?? []) {
+        matchedMap.set(row.id, row);
       }
-
-      const data = await res.json();
-      const firstMatch = Array.isArray(data) ? data[0] : data?.items?.[0] ?? data?.data?.[0] ?? data;
-
-      const usualPrice =
-        typeof firstMatch?.usual_price === 'number'
-          ? Math.round(firstMatch.usual_price)
-          : typeof firstMatch?.median_price === 'number'
-            ? Math.round(firstMatch.median_price)
-            : typeof firstMatch?.price === 'number'
-              ? Math.round(firstMatch.price)
-              : null;
-
-      if (usualPrice === null) {
-        errors.push({ item: itemName, reason: 'No price match found' });
-        continue;
-      }
-
-      const row = {
-        id: cacheKey(world, itemName),
-        world,
-        item_name: itemName,
-        usual_price: usualPrice,
-        low_price: typeof firstMatch?.low_price === 'number' ? Math.round(firstMatch.low_price) : null,
-        high_price: typeof firstMatch?.high_price === 'number' ? Math.round(firstMatch.high_price) : null,
-        sample_count: typeof firstMatch?.sample_count === 'number' ? firstMatch.sample_count : null,
-        icon_url:
-          typeof firstMatch?.icon_url === 'string'
-            ? firstMatch.icon_url
-            : typeof firstMatch?.image_url === 'string'
-              ? firstMatch.image_url
-              : null,
-        external_url:
-          typeof firstMatch?.url === 'string'
-            ? firstMatch.url
-            : `https://cozy.markets/?q=${encodeURIComponent(itemName)}`,
-        raw_payload: firstMatch,
-        fetched_at: new Date().toISOString(),
-      };
-
-      await adminClient.from('market_price_cache').upsert(row, { onConflict: 'id' });
-      fetchedRows.push(row);
-    } catch (err) {
-      errors.push({ item: itemName, reason: err instanceof Error ? err.message : 'Network error' });
     }
   }
 
   return jsonResponse({
     configured: true,
     world,
-    prices: [...freshByKey.values(), ...fetchedRows],
-    errors,
+    refreshed: syncInfo.refreshed,
+    source_updated_at: syncInfo.sourceUpdatedAt,
+    next_update_at: syncInfo.nextUpdateAt,
+    attribution: syncInfo.attribution,
+    prices: Array.from(matchedMap.values()).map(formatReturnedPrice),
+    error: syncInfo.error,
   });
 });

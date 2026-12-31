@@ -597,39 +597,82 @@ export default function App() {
     setSyncStatus(null);
     try {
       const res = await syncCozyMarketPrices(
-        items.map((i) => i.name),
+        items.map((i) => ({ name: i.name, gameId: i.itemId })),
         preferences.defaultWorld
       );
+      if (res.error) {
+        setSyncStatus(`Cozy Markets notice: ${res.error}`);
+        return;
+      }
       if (!res.configured && res.prices.length === 0) {
         setSyncStatus(
           res.message ||
-            'Cozy Market API key is not configured yet. Use the Cozy quick-links or click any price to update manually.'
+            'Cozy Markets API key is not configured yet. Use the Cozy quick-links or click any price to update manually.'
         );
         return;
       }
 
+      const byGameId = new Map<number, (typeof res.prices)[number]>();
+      const byName = new Map<string, (typeof res.prices)[number]>();
+      for (const p of res.prices) {
+        if (typeof p.game_id === 'number') byGameId.set(p.game_id, p);
+        byName.set(p.item_name.trim().toLowerCase(), p);
+      }
+
       let updatedCount = 0;
-      const byName = new Map(
-        res.prices.map((p) => [p.item_name.trim().toLowerCase(), p])
-      );
+      const timestamp = new Date().toISOString();
+      const updatedItemsList: InventoryItem[] = [];
+      const newSnapshots: PriceSnapshot[] = [];
 
       for (const item of items) {
-        const hit = byName.get(item.name.trim().toLowerCase());
+        const hit =
+          (typeof item.itemId === 'number' ? byGameId.get(item.itemId) : undefined) ??
+          byName.get(item.name.trim().toLowerCase());
         if (hit && typeof hit.usual_price === 'number') {
-          if (hit.icon_url && !item.iconUrl) {
-            const withIcon = { ...item, iconUrl: hit.icon_url };
-            setItems((prev) => prev.map((i) => (i.id === item.id ? withIcon : i)));
-            if (user) void upsertCloudItem(user.id, withIcon);
-          }
-          handleQuickPriceUpdate(item.id, hit.usual_price, 'cozy_market');
+          const nextItem: InventoryItem = {
+            ...item,
+            itemId: item.itemId ?? hit.game_id ?? null,
+            iconUrl: item.iconUrl ?? hit.icon_url ?? null,
+            externalUrl: item.externalUrl ?? hit.external_url ?? null,
+            currentPrice: hit.usual_price,
+            priceSource: 'cozy_market',
+            priceUpdatedAt: hit.fetched_at || timestamp,
+            updatedAt: timestamp,
+          };
+          updatedItemsList.push(nextItem);
+          newSnapshots.push({
+            id: createId(),
+            itemId: item.id,
+            price: hit.usual_price,
+            source: 'cozy_market',
+            recordedAt: timestamp,
+          });
           updatedCount += 1;
         }
       }
 
+      if (updatedItemsList.length > 0) {
+        const byId = new Map(updatedItemsList.map((i) => [i.id, i]));
+        setItems((prev) => prev.map((i) => byId.get(i.id) ?? i));
+        setHistory((prev) => [...prev, ...newSnapshots]);
+        if (user) {
+          for (const updated of updatedItemsList) {
+            void upsertCloudItem(user.id, updated);
+          }
+          for (const snap of newSnapshots) {
+            void insertCloudPriceSnapshot(user.id, snap);
+          }
+        }
+      }
+
+      const freshNote = res.source_updated_at
+        ? ` (market snapshot ${new Date(res.source_updated_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })})`
+        : '';
+
       setSyncStatus(
         updatedCount > 0
-          ? `Updated ${updatedCount} item${updatedCount === 1 ? '' : 's'} from Cozy Market (${preferences.defaultWorld}).`
-          : 'Synced with Cozy Market — no matching Windia prices were returned yet.'
+          ? `Updated ${updatedCount} item${updatedCount === 1 ? '' : 's'} with Prices from Cozy Markets (${preferences.defaultWorld})${freshNote}.`
+          : `Synced with Cozy Markets (${preferences.defaultWorld}) — no matching prices found for current item names.`
       );
     } catch (err) {
       setSyncStatus(
@@ -859,7 +902,6 @@ export default function App() {
               Ricenric
             </a>
             {' · '}
-            Market data via{' '}
             <a
               href="https://cozy.markets"
               target="_blank"
@@ -867,7 +909,7 @@ export default function App() {
               className="underline hover:opacity-80"
               style={{ color: 'var(--accent-gold)' }}
             >
-              Cozy Market
+              Prices from Cozy Markets
             </a>
           </span>
           <span>
