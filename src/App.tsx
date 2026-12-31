@@ -858,6 +858,17 @@ export default function App() {
             >
               Ricenric
             </a>
+            {' · '}
+            Market data via{' '}
+            <a
+              href="https://cozy.markets"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline hover:opacity-80"
+              style={{ color: 'var(--accent-gold)' }}
+            >
+              Cozy Market
+            </a>
           </span>
           <span>
             Daily reset: {String(preferences.resetHourUtc).padStart(2, '0')}:00 UTC · Windia companion

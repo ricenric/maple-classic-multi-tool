@@ -792,7 +792,30 @@ export function InventoryView({
             style={{ backgroundColor: 'var(--bg-surface-alt)', color: 'var(--text-muted)' }}
           >
             <span>Tip: Click any unit price to edit inline — supports shorthand like 250k, 2.5m, or 1.2b.</span>
-            <span>Classic item icons via maplestory.io · Prices via Cozy Market &amp; manual logs.</span>
+            <span>
+              Classic item icons via{' '}
+              <a
+                href="https://maplestory.io"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline hover:opacity-80"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                maplestory.io
+              </a>
+              {' · '}
+              Market prices via{' '}
+              <a
+                href="https://cozy.markets"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline hover:opacity-80"
+                style={{ color: 'var(--accent-gold)' }}
+              >
+                Cozy Market
+              </a>
+              {' & manual logs.'}
+            </span>
           </div>
         </div>
       )}
