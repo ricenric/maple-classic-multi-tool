@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Maple Mushroom">
+  <!-- Soft warm shadow behind cap -->
+  <ellipse cx="32" cy="56" rx="16" ry="4" fill="#000000" opacity="0.2"/>
+  <!-- Cream stem -->
+  <path d="M21 36 C21 32 43 32 43 36 L44 50 C44 54 38 56 32 56 C26 56 20 54 20 50 Z"
+        fill="#fff3dc" stroke="#5c361d" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Cute eyes & smile -->
+  <ellipse cx="26.5" cy="43.5" rx="2.4" ry="3.1" fill="#3b2112"/>
+  <ellipse cx="37.5" cy="43.5" rx="2.4" ry="3.1" fill="#3b2112"/>
+  <circle cx="27.2" cy="42.3" r="0.9" fill="#ffffff"/>
+  <circle cx="38.2" cy="42.3" r="0.9" fill="#ffffff"/>
+  <ellipse cx="22.8" cy="46.2" rx="2.1" ry="1.2" fill="#f5a08c" opacity="0.7"/>
+  <ellipse cx="41.2" cy="46.2" rx="2.1" ry="1.2" fill="#f5a08c" opacity="0.7"/>
+  <path d="M29.2 46.8 Q32 49.4 34.8 46.8" fill="none" stroke="#5c361d" stroke-width="2" stroke-linecap="round"/>
+  <!-- Underside gills shadow -->
+  <path d="M12 34 Q32 40 52 34 Q52 38 32 39 Q12 38 12 34 Z" fill="#e6cfa8"/>
+  <!-- Classic orange mushroom cap -->
+  <path d="M7 33 C7 16 19 8 32 8 C45 8 57 16 57 33 C57 36.5 46 38 32 38 C18 38 7 36.5 7 33 Z"
+        fill="#f97316" stroke="#5c361d" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Cap highlight band -->
+  <path d="M14 23 C17 15 24 12 31 12" fill="none" stroke="#fdba74" stroke-width="3" stroke-linecap="round" opacity="0.6"/>
+  <!-- Classic spots -->
+  <ellipse cx="22" cy="22" rx="5.2" ry="4.4" transform="rotate(-14 22 22)" fill="#fff3dc"/>
+  <ellipse cx="43" cy="21" rx="5" ry="4.2" transform="rotate(15 43 21)" fill="#fff3dc"/>
+  <ellipse cx="32" cy="14.5" rx="3.8" ry="2.8" fill="#fff3dc"/>
+  <circle cx="14.5" cy="29.5" r="2.7" fill="#fff3dc"/>
+  <circle cx="50" cy="29" r="2.8" fill="#fff3dc"/>
+</svg>
